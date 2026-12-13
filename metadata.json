@@ -1,0 +1,6 @@
+{
+  "name": "Shaxmat va Shashka",
+  "description": "Shaxmat va shashka o'yinlari: aqlli bot yoki do'stingizga qarshi klassik taxta o'yini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

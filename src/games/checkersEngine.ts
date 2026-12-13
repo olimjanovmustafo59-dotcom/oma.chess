@@ -432,57 +432,167 @@ export function stepInteractiveCheckers(
   from: Coord,
   to: Coord
 ): { nextState: CheckersState; wasCapture: boolean; becameKing: boolean; turnCompleted: boolean } {
-  const legalMoves = getLegalCheckersMoves(state, state.turn);
-  const prefix = state.activeChain ? state.activeChain.steps : [from];
-  const nextPrefix = [...prefix, to];
-
-  const matchingMoves = legalMoves.filter((m) => {
-    if (m.path.length < nextPrefix.length) return false;
-    for (let i = 0; i < nextPrefix.length; i++) {
-      if (!sameCoord(m.path[i], nextPrefix[i])) return false;
+  // Case A: Continuing an active multi-jump chain
+  if (state.activeChain) {
+    const current = state.activeChain.current;
+    const movingPiece = state.board[current.row][current.col];
+    if (!movingPiece) {
+      return { nextState: state, wasCapture: false, becameKing: false, turnCompleted: false };
     }
-    return true;
-  });
+
+    const chains = generateCaptureChainsFrom(
+      state.board,
+      current,
+      movingPiece,
+      state.activeChain.capturedSoFar,
+      state.activeChain.becameKing
+    );
+    const matching = chains.filter((ch) => sameCoord(ch.path[1], to));
+    if (matching.length === 0) {
+      return { nextState: state, wasCapture: false, becameKing: false, turnCompleted: false };
+    }
+
+    const nextBoard = cloneCheckersBoard(state.board);
+    const dr = Math.sign(to.row - current.row);
+    const dc = Math.sign(to.col - current.col);
+    let capturedNow: Coord | null = null;
+    let r = current.row + dr;
+    let c = current.col + dc;
+    while (r !== to.row && c !== to.col) {
+      if (nextBoard[r][c]) {
+        capturedNow = { row: r, col: c };
+        break;
+      }
+      r += dr;
+      c += dc;
+    }
+
+    const promotesNow = !movingPiece.isKing && isPromoRow(to.row, movingPiece.color);
+    const nextPiece: CheckersPiece = {
+      color: movingPiece.color,
+      isKing: movingPiece.isKing || promotesNow,
+    };
+    nextBoard[current.row][current.col] = null;
+    nextBoard[to.row][to.col] = nextPiece;
+
+    const nextCapturedSoFar = capturedNow
+      ? [...state.activeChain.capturedSoFar, capturedNow]
+      : [...state.activeChain.capturedSoFar];
+    const nextSteps = [...state.activeChain.steps, to];
+    const nextBecameKing = state.activeChain.becameKing || promotesNow;
+
+    const furtherChains = generateCaptureChainsFrom(
+      nextBoard,
+      to,
+      nextPiece,
+      nextCapturedSoFar,
+      nextBecameKing
+    );
+
+    if (furtherChains.length > 0) {
+      return {
+        nextState: {
+          ...state,
+          board: nextBoard,
+          lastMove: { from: current, to },
+          activeChain: {
+            origin: state.activeChain.origin,
+            current: to,
+            steps: nextSteps,
+            capturedSoFar: nextCapturedSoFar,
+            becameKing: nextBecameKing,
+          },
+        },
+        wasCapture: Boolean(capturedNow),
+        becameKing: promotesNow,
+        turnCompleted: false,
+      };
+    }
+
+    // Multi-jump chain finished: remove all captured pieces & end turn
+    for (const cap of nextCapturedSoFar) {
+      nextBoard[cap.row][cap.col] = null;
+    }
+
+    const nextTurn: PlayerColor = state.turn === 'w' ? 'b' : 'w';
+    const nextFullMove = state.turn === 'b' ? state.fullMoveNumber + 1 : state.fullMoveNumber;
+    const capCount = nextCapturedSoFar.length;
+    const notation = nextSteps.map(checkersCoordToAlgebraic).join('×');
+
+    const record: MoveRecord = {
+      moveNumber: state.fullMoveNumber,
+      color: state.turn,
+      notation,
+      from: state.activeChain.origin,
+      to,
+      isCapture: capCount > 0,
+    };
+
+    const finishedState: CheckersState = {
+      board: nextBoard,
+      turn: nextTurn,
+      fullMoveNumber: nextFullMove,
+      quietKingMoves: 0,
+      history: [...state.history, record],
+      capturedByWhite: state.capturedByWhite + (state.turn === 'w' ? capCount : 0),
+      capturedByBlack: state.capturedByBlack + (state.turn === 'b' ? capCount : 0),
+      lastMove: { from: state.activeChain.origin, to },
+      result: null,
+      activeChain: null,
+    };
+
+    const oppLegal = getLegalCheckersMoves(finishedState, nextTurn);
+    if (oppLegal.length === 0) {
+      finishedState.result = {
+        winner: state.turn,
+        reason:
+          state.turn === 'w'
+            ? "Oq shashkalar g'alaba qozondi!"
+            : "Qora shashkalar g'alaba qozondi!",
+      };
+    }
+
+    return {
+      nextState: finishedState,
+      wasCapture: capCount > 0,
+      becameKing: nextBecameKing,
+      turnCompleted: true,
+    };
+  }
+
+  // Case B: Starting a new move or capture chain
+  const legalMoves = getLegalCheckersMoves(state, state.turn);
+  const matchingMoves = legalMoves.filter(
+    (m) => sameCoord(m.path[0], from) && sameCoord(m.path[1], to)
+  );
 
   if (matchingMoves.length === 0) {
     return { nextState: state, wasCapture: false, becameKing: false, turnCompleted: false };
   }
 
-  // Exact match of length means the chain (or single move) is complete!
-  const exactMatch = matchingMoves.find((m) => m.path.length === nextPrefix.length);
-  if (exactMatch && matchingMoves.length === 1) {
-    const nextState = applyCompleteCheckersMove(state, exactMatch);
+  // Single-step move or single capture
+  if (matchingMoves.length === 1 && matchingMoves[0].path.length === 2) {
+    const nextState = applyCompleteCheckersMove(state, matchingMoves[0]);
     return {
       nextState,
-      wasCapture: exactMatch.captures.length > 0,
-      becameKing: exactMatch.becameKing,
+      wasCapture: matchingMoves[0].captures.length > 0,
+      becameKing: matchingMoves[0].becameKing,
       turnCompleted: true,
     };
   }
 
-  // Multi-jump continues! Move piece visually on board & record captured piece so far
-  // Note: We keep the captured piece visually removed or ghosted? In standard digital checkers,
-  // removing the jumped piece immediately feels crisp, while `legalMoves` on original state isn't needed if we store `capturedSoFar`?
-  // Wait: if we mutate `state.board` mid-chain, `getLegalCheckersMoves` would re-evaluate on the mutated board.
-  // To ensure `getNextStepTargets` always stays 100% consistent with Russian checkers rules (where jumped pieces stay on board as blockers until chain end),
-  // we can instead store the visual board intact with jumped pieces dimmed OR update board & track `activeChain`!
-  // Let's keep jumped pieces on the board until the end of the chain (dimmed visually via `activeChain.capturedSoFar`!) and move the jumping piece step-by-step?
-  // Wait: if we move the jumping piece on `board` mid-chain, `getLegalCheckersMoves(state)` on next step would see `board` changed!
-  // Solution: store `originBoard` or simply evaluate `matchingMoves` from `activeChain` using `generateCaptureChainsFrom` on the current board, OR keep `board` at start-of-chain? No, keeping `board` visually at `current` is easy if we keep `activeChain` knowing the remaining valid continuations!
-  // Even cleaner: compute `activeChain` by moving the jumping piece on `nextBoard`, NOT removing captured pieces yet (just marking them in `capturedSoFar` so UI dims them!), AND `getNextStepTargets` checks `activeChain`!
-  // Wait — if `getLegalCheckersMoves` is called on a mid-chain board where the piece moved, it would see ALL pieces' captures, not just the active chain!
-  // So let's update `getNextStepTargets` to use `generateCaptureChainsFrom(state.board, activeChain.current, piece, activeChain.capturedSoFar, activeChain.becameKing)` when `activeChain` is active! That is super clean, 100% accurate, and self-contained!
-
+  // Multi-jump step 1: advance from -> to and start activeChain
   const nextBoard = cloneCheckersBoard(state.board);
-  const currentPos = prefix[prefix.length - 1];
-  const movingPiece = nextBoard[currentPos.row][currentPos.col]!;
+  const movingPiece = nextBoard[from.row][from.col];
+  if (!movingPiece) {
+    return { nextState: state, wasCapture: false, becameKing: false, turnCompleted: false };
+  }
 
-  // Find which enemy square (if any) lies between `currentPos` and `to`
-  const dr = Math.sign(to.row - currentPos.row);
-  const dc = Math.sign(to.col - currentPos.col);
+  const dr = Math.sign(to.row - from.row);
+  const dc = Math.sign(to.col - from.col);
   let capturedNow: Coord | null = null;
-  let r = currentPos.row + dr;
-  let c = currentPos.col + dc;
+  let r = from.row + dr;
+  let c = from.col + dc;
   while (r !== to.row && c !== to.col) {
     if (nextBoard[r][c]) {
       capturedNow = { row: r, col: c };
@@ -493,27 +603,16 @@ export function stepInteractiveCheckers(
   }
 
   const promotesNow = !movingPiece.isKing && isPromoRow(to.row, movingPiece.color);
-  nextBoard[currentPos.row][currentPos.col] = null;
-  nextBoard[to.row][to.col] = {
+  const nextPiece: CheckersPiece = {
     color: movingPiece.color,
     isKing: movingPiece.isKing || promotesNow,
   };
+  nextBoard[from.row][from.col] = null;
+  nextBoard[to.row][to.col] = nextPiece;
 
-  const nextCapturedSoFar = capturedNow
-    ? [...(state.activeChain?.capturedSoFar ?? []), capturedNow]
-    : state.activeChain?.capturedSoFar ?? [];
-
-  const nextBecameKing = (state.activeChain?.becameKing ?? false) || promotesNow;
-
-  // Check if more captures exist from `to`
+  const nextCapturedSoFar = capturedNow ? [capturedNow] : [];
   const furtherChains = capturedNow
-    ? generateCaptureChainsFrom(
-        nextBoard,
-        to,
-        nextBoard[to.row][to.col]!,
-        nextCapturedSoFar,
-        nextBecameKing
-      )
+    ? generateCaptureChainsFrom(nextBoard, to, nextPiece, nextCapturedSoFar, promotesNow)
     : [];
 
   if (furtherChains.length > 0) {
@@ -521,13 +620,13 @@ export function stepInteractiveCheckers(
       nextState: {
         ...state,
         board: nextBoard,
-        lastMove: { from: currentPos, to },
+        lastMove: { from, to },
         activeChain: {
-          origin: state.activeChain?.origin ?? from,
+          origin: from,
           current: to,
-          steps: nextPrefix,
+          steps: [from, to],
           capturedSoFar: nextCapturedSoFar,
-          becameKing: nextBecameKing,
+          becameKing: promotesNow,
         },
       },
       wasCapture: Boolean(capturedNow),
@@ -536,54 +635,13 @@ export function stepInteractiveCheckers(
     };
   }
 
-  // Chain finished! Remove all captured pieces and advance turn
-  for (const cap of nextCapturedSoFar) {
-    nextBoard[cap.row][cap.col] = null;
-  }
-
-  const nextTurn: PlayerColor = state.turn === 'w' ? 'b' : 'w';
-  const nextFullMove = state.turn === 'b' ? state.fullMoveNumber + 1 : state.fullMoveNumber;
-  const capCount = nextCapturedSoFar.length;
-  const separator = capCount > 0 ? '×' : '–';
-  const notation = nextPrefix.map(checkersCoordToAlgebraic).join(separator);
-
-  const record: MoveRecord = {
-    moveNumber: state.fullMoveNumber,
-    color: state.turn,
-    notation,
-    from: state.activeChain?.origin ?? from,
-    to,
-    isCapture: capCount > 0,
-  };
-
-  const finishedState: CheckersState = {
-    board: nextBoard,
-    turn: nextTurn,
-    fullMoveNumber: nextFullMove,
-    quietKingMoves: 0,
-    history: [...state.history, record],
-    capturedByWhite: state.capturedByWhite + (state.turn === 'w' ? capCount : 0),
-    capturedByBlack: state.capturedByBlack + (state.turn === 'b' ? capCount : 0),
-    lastMove: { from: state.activeChain?.origin ?? from, to },
-    result: null,
-    activeChain: null,
-  };
-
-  const oppLegal = getLegalCheckersMoves(finishedState, nextTurn);
-  if (oppLegal.length === 0) {
-    finishedState.result = {
-      winner: state.turn,
-      reason:
-        state.turn === 'w'
-          ? 'Oq shashkalar g\'alaba qozondi!'
-          : 'Qora shashkalar g\'alaba qozondi!',
-    };
-  }
-
+  // Fallback complete move if no further jumps
+  const complete = matchingMoves[0];
+  const nextState = applyCompleteCheckersMove(state, complete);
   return {
-    nextState: finishedState,
-    wasCapture: capCount > 0,
-    becameKing: nextBecameKing,
+    nextState,
+    wasCapture: complete.captures.length > 0,
+    becameKing: complete.becameKing,
     turnCompleted: true,
   };
 }
@@ -623,15 +681,12 @@ function evaluateCheckersBoard(state: CheckersState, perspective: PlayerColor): 
       if (!p) continue;
       let val = p.isKing ? 340 : 100;
       if (!p.isKing) {
-        // Advancement bonus
         const advance = p.color === 'w' ? 7 - r : r;
         val += advance * 6;
       }
-      // Center control bonus
       if (r >= 2 && r <= 5 && c >= 2 && c <= 5) {
         val += 12;
       }
-      // Back row defense bonus for non-kings
       if (!p.isKing && ((p.color === 'w' && r === 7) || (p.color === 'b' && r === 0))) {
         val += 10;
       }
@@ -661,13 +716,26 @@ function fastApplyCheckersMove(state: CheckersState, move: CheckersMove): Checke
   };
 }
 
+interface SearchContext {
+  deadline: number;
+  nodes: number;
+  aborted: boolean;
+}
+
 function checkersAlphaBeta(
   state: CheckersState,
   depth: number,
   alpha: number,
   beta: number,
-  perspective: PlayerColor
+  perspective: PlayerColor,
+  ctx: SearchContext
 ): number {
+  ctx.nodes += 1;
+  if ((ctx.nodes & 63) === 0 && Date.now() > ctx.deadline) {
+    ctx.aborted = true;
+    return evaluateCheckersBoard(state, perspective);
+  }
+
   const legal = getLegalCheckersMoves(state, state.turn);
   const maximizing = state.turn === perspective;
 
@@ -686,10 +754,10 @@ function checkersAlphaBeta(
     let a = alpha;
     for (const move of legal) {
       const next = fastApplyCheckersMove(state, move);
-      const val = checkersAlphaBeta(next, depth - 1, a, beta, perspective);
+      const val = checkersAlphaBeta(next, depth - 1, a, beta, perspective, ctx);
       if (val > best) best = val;
       if (val > a) a = val;
-      if (beta <= a) break;
+      if (beta <= a || ctx.aborted) break;
     }
     return best;
   } else {
@@ -697,10 +765,10 @@ function checkersAlphaBeta(
     let b = beta;
     for (const move of legal) {
       const next = fastApplyCheckersMove(state, move);
-      const val = checkersAlphaBeta(next, depth - 1, alpha, b, perspective);
+      const val = checkersAlphaBeta(next, depth - 1, alpha, b, perspective, ctx);
       if (val < best) best = val;
       if (val < b) b = val;
-      if (b <= alpha) break;
+      if (b <= alpha || ctx.aborted) break;
     }
     return best;
   }
@@ -712,13 +780,25 @@ export function chooseCheckersAIMove(
 ): CheckersMove | null {
   const legal = getLegalCheckersMoves(state, state.turn);
   if (legal.length === 0) return null;
+  if (legal.length === 1) return legal[0];
 
   const perspective = state.turn;
   const depth = difficulty === 'easy' ? 2 : difficulty === 'medium' ? 4 : 5;
+  const budgetMs = difficulty === 'easy' ? 120 : difficulty === 'medium' ? 220 : 380;
+  const ctx: SearchContext = {
+    deadline: Date.now() + budgetMs,
+    nodes: 0,
+    aborted: false,
+  };
+
+  legal.sort((a, b) => b.captures.length - a.captures.length);
 
   const scored = legal.map((move) => {
+    if (ctx.aborted) {
+      return { move, score: evaluateCheckersBoard(fastApplyCheckersMove(state, move), perspective) };
+    }
     const next = fastApplyCheckersMove(state, move);
-    const score = checkersAlphaBeta(next, depth - 1, -Infinity, Infinity, perspective);
+    const score = checkersAlphaBeta(next, depth - 1, -Infinity, Infinity, perspective, ctx);
     return { move, score };
   });
 

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bot,
   Flag,
+  FlipVertical2,
   Handshake,
   Lightbulb,
   MessageSquare,
@@ -18,17 +19,17 @@ import { motion } from 'motion/react';
 import {
   applyChessMove,
   ChessMove,
+  ChessPiece,
   ChessPieceType,
   ChessState,
-  chooseChessAIMove,
   createInitialChessState,
   findKing,
   getChessMaterialDiff,
   getLegalChessMoves,
 } from '../games/chessEngine';
 import {
+  CheckersPiece,
   CheckersState,
-  chooseCheckersAIMove,
   createInitialCheckersState,
   getInteractiveCheckersTargets,
   getLegalCheckersMoves,
@@ -46,8 +47,10 @@ import {
   PlayerColor,
   TimeControlSeconds,
 } from '../types/game';
+import { computeCheckersMoveAsync, computeChessMoveAsync } from '../utils/aiClient';
 import { OnlineRoomSnapshot, onlineClient } from '../utils/onlineClient';
 import { soundEngine } from '../utils/sound';
+import { BoardSquare } from './BoardSquare';
 import { ChessPieceSvg } from './ChessPieceSvg';
 import { CheckersPieceSvg } from './CheckersPieceSvg';
 import {
@@ -107,6 +110,8 @@ const THEME_STYLES: Record<
 };
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+const NORMAL_INDICES = [0, 1, 2, 3, 4, 5, 6, 7];
+const FLIPPED_INDICES = [7, 6, 5, 4, 3, 2, 1, 0];
 
 function formatClock(sec: number): string {
   const clamped = Math.max(0, sec);
@@ -119,6 +124,158 @@ function sameCoord(a: Coord | null | undefined, b: Coord | null | undefined): bo
   if (!a || !b) return false;
   return a.row === b.row && a.col === b.col;
 }
+
+interface ActiveDragVisual {
+  from: Coord;
+  size: number;
+  initX: number;
+  initY: number;
+  chessPiece: ChessPiece | null;
+  checkersPiece: CheckersPiece | null;
+  rotate180: boolean;
+}
+
+interface BoardGridProps {
+  effectiveGameType: GameType;
+  chessBoard: (ChessPiece | null)[][];
+  checkersBoard: (CheckersPiece | null)[][];
+  flipped: boolean;
+  themeCfg: (typeof THEME_STYLES)[BoardTheme];
+  selected: Coord | null;
+  lastMove: { from: Coord; to: Coord } | null;
+  hintMove: { from: Coord; to: Coord } | null;
+  validTargetsSet: Set<string>;
+  hoverCoord: Coord | null;
+  checkedKingPos: Coord | null;
+  checkersMandatoryOriginKeys: Set<string>;
+  capturedChainSet: Set<string>;
+  activeChainCurrent: Coord | null;
+  dragOrigin: Coord | null;
+  inputLocked: boolean;
+  hasResult: boolean;
+  isPlaying: boolean;
+  activeTurn: PlayerColor;
+  faceToFaceTopColor: PlayerColor | null;
+  slideMoveId: number;
+  skipSlide: boolean;
+  onSquareClick: (row: number, col: number) => void;
+  onPiecePointerDown: (e: React.PointerEvent, row: number, col: number) => void;
+}
+
+const BoardGrid = React.memo<BoardGridProps>(
+  ({
+    effectiveGameType,
+    chessBoard,
+    checkersBoard,
+    flipped,
+    themeCfg,
+    selected,
+    lastMove,
+    hintMove,
+    validTargetsSet,
+    hoverCoord,
+    checkedKingPos,
+    checkersMandatoryOriginKeys,
+    capturedChainSet,
+    activeChainCurrent,
+    dragOrigin,
+    inputLocked,
+    hasResult,
+    isPlaying,
+    activeTurn,
+    faceToFaceTopColor,
+    slideMoveId,
+    skipSlide,
+    onSquareClick,
+    onPiecePointerDown,
+  }) => {
+    const rows = flipped ? FLIPPED_INDICES : NORMAL_INDICES;
+    const cols = flipped ? FLIPPED_INDICES : NORMAL_INDICES;
+
+    return (
+      <div className="grid h-full w-full grid-cols-8 grid-rows-8 overflow-hidden rounded-[6px]">
+        {rows.map((r, rIdx) =>
+          cols.map((c, cIdx) => {
+            const key = `${r},${c}`;
+            const isDark = (r + c) % 2 === 1;
+            const coord: Coord = { row: r, col: c };
+            const isSelected = sameCoord(selected, coord);
+            const isLastFrom = sameCoord(lastMove?.from, coord);
+            const isLastTo = sameCoord(lastMove?.to, coord);
+            const isHintFrom = sameCoord(hintMove?.from, coord);
+            const isHintTo = sameCoord(hintMove?.to, coord);
+            const isTarget = validTargetsSet.has(key);
+            const isHoverTarget = sameCoord(hoverCoord, coord);
+            const isCheckedKing = sameCoord(checkedKingPos, coord);
+            const isMandatoryOrigin = checkersMandatoryOriginKeys.has(key);
+            const isDimmedCaptured = capturedChainSet.has(key);
+            const isDragOrigin = sameCoord(dragOrigin, coord);
+
+            const chessPiece = effectiveGameType === 'chess' ? chessBoard[r][c] : null;
+            const checkersPiece = effectiveGameType === 'checkers' ? checkersBoard[r][c] : null;
+            const pieceColor = chessPiece?.color ?? checkersPiece?.color ?? null;
+
+            const canInteract = Boolean(
+              !inputLocked &&
+                !hasResult &&
+                isPlaying &&
+                ((chessPiece && chessPiece.color === activeTurn) ||
+                  (checkersPiece &&
+                    checkersPiece.color === activeTurn &&
+                    (!activeChainCurrent || sameCoord(activeChainCurrent, coord))))
+            );
+
+            const rotatePiece180 = Boolean(
+              faceToFaceTopColor && pieceColor && pieceColor === faceToFaceTopColor
+            );
+
+            let slideTrigger: string | null = null;
+            if (isLastTo && lastMove && !skipSlide && slideMoveId > 0) {
+              const dx = (flipped ? -1 : 1) * (lastMove.from.col - lastMove.to.col);
+              const dy = (flipped ? -1 : 1) * (lastMove.from.row - lastMove.to.row);
+              slideTrigger = `${slideMoveId}:${dx}:${dy}`;
+            }
+
+            return (
+              <BoardSquare
+                key={`${r}-${c}`}
+                row={r}
+                col={c}
+                isDark={isDark}
+                lightClass={themeCfg.light}
+                darkClass={themeCfg.dark}
+                coordLightClass={themeCfg.coordLight}
+                coordDarkClass={themeCfg.coordDark}
+                rankLabel={cIdx === 0 ? String(8 - r) : null}
+                fileLabel={rIdx === 7 ? FILES[c] : null}
+                isSelected={isSelected}
+                isLastFrom={isLastFrom}
+                isLastTo={isLastTo}
+                isHintFrom={isHintFrom}
+                isHintTo={isHintTo}
+                isTarget={isTarget}
+                isHoverTarget={isHoverTarget}
+                isCheckedKing={isCheckedKing}
+                isMandatoryOrigin={isMandatoryOrigin}
+                isDimmedCaptured={isDimmedCaptured}
+                isDragOrigin={isDragOrigin}
+                canInteract={canInteract}
+                rotatePiece180={rotatePiece180}
+                chessPiece={chessPiece}
+                checkersPiece={checkersPiece}
+                slideTrigger={slideTrigger}
+                onSquareClick={onSquareClick}
+                onPiecePointerDown={onPiecePointerDown}
+              />
+            );
+          })
+        )}
+      </div>
+    );
+  }
+);
+
+BoardGrid.displayName = 'BoardGrid';
 
 export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
   gameType,
@@ -154,10 +311,13 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
   const [flipped, setFlipped] = useState<boolean>(
     (gameMode === 'ai' || gameMode === 'online') && humanColor === 'b'
   );
+  // In 2-player local mode, pieces face each other across the board by default!
+  const [faceToFace, setFaceToFace] = useState<boolean>(gameMode === 'pvp');
   const [theme, setTheme] = useState<BoardTheme>('walnut');
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
   const [selected, setSelected] = useState<Coord | null>(null);
-  const [dragFrom, setDragFrom] = useState<Coord | null>(null);
+  const [hoverCoord, setHoverCoord] = useState<Coord | null>(null);
+  const [dragVisual, setDragVisual] = useState<ActiveDragVisual | null>(null);
   const [hintMove, setHintMove] = useState<{ from: Coord; to: Coord } | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<{
     from: Coord;
@@ -169,12 +329,15 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
   const [sideTab, setSideTab] = useState<'moves' | 'chat'>('moves');
   const [chatInput, setChatInput] = useState('');
 
+  const boardContainerRef = useRef<HTMLDivElement | null>(null);
+  const dragOverlayRef = useRef<HTMLDivElement | null>(null);
   const ledgerRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
   const recordedGameOverRef = useRef<boolean>(false);
   const aiTimerRef = useRef<number | null>(null);
   const aiCheckersQueueRef = useRef<Coord[] | null>(null);
   const wasDraggedRef = useRef<boolean>(false);
+  const suppressNextClickRef = useRef<boolean>(false);
 
   // Resolve active state (authoritative server state in online mode vs local state)
   const chessState: ChessState =
@@ -193,8 +356,7 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     gameMode === 'online' && onlineSnapshot ? onlineSnapshot.timeControl : timeControl;
 
   const waitingForOpponent =
-    gameMode === 'online' &&
-    (!onlineSnapshot?.white || !onlineSnapshot?.black);
+    gameMode === 'online' && (!onlineSnapshot?.white || !onlineSnapshot?.black);
 
   const activeTurn: PlayerColor =
     effectiveGameType === 'chess' ? chessState.turn : checkersState.turn;
@@ -252,7 +414,8 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     setTimeoutResult(null);
     setResignResult(null);
     setSelected(null);
-    setDragFrom(null);
+    setDragVisual(null);
+    setHoverCoord(null);
     setHintMove(null);
     setPendingPromotion(null);
     recordedGameOverRef.current = false;
@@ -266,7 +429,6 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     return () => window.clearTimeout(t);
   }, [hintMove]);
 
-  // Animation step counter so slide animation runs smoothly on move change
   const historyList: MoveRecord[] =
     effectiveGameType === 'chess' ? chessState.history : checkersState.history;
   const moveStepIndex =
@@ -277,7 +439,7 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
   useEffect(() => {
     const id = window.setTimeout(() => {
       wasDraggedRef.current = false;
-    }, 30);
+    }, 40);
     return () => window.clearTimeout(id);
   }, [moveStepIndex]);
 
@@ -318,7 +480,7 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     setScreenState,
   ]);
 
-  // Clock countdown (authoritative in local modes; smooth visual tick between server syncs in online mode)
+  // Clock countdown
   useEffect(() => {
     if (
       effectiveTimeControl === 0 ||
@@ -376,31 +538,28 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
   }, [effectiveGameType, legalCheckersMoves]);
 
   // Valid destinations for currently selected square
-  const validTargets: Coord[] = useMemo(() => {
-    if (!selected || finalResult || inputLocked) return [];
+  const validTargetsSet: Set<string> = useMemo(() => {
+    const out = new Set<string>();
+    if (!selected || finalResult || inputLocked) return out;
     if (effectiveGameType === 'chess') {
-      const seen = new Set<string>();
-      const out: Coord[] = [];
       for (const m of legalChessMoves) {
         if (sameCoord(m.from, selected)) {
-          const key = `${m.to.row},${m.to.col}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            out.push(m.to);
-          }
+          out.add(`${m.to.row},${m.to.col}`);
         }
       }
-      return out;
     } else {
-      return getInteractiveCheckersTargets(checkersState, selected);
+      const targets = getInteractiveCheckersTargets(checkersState, selected);
+      for (const t of targets) {
+        out.add(`${t.row},${t.col}`);
+      }
     }
+    return out;
   }, [checkersState, effectiveGameType, finalResult, inputLocked, legalChessMoves, selected]);
 
   // Commit a Chess move (local vs online)
   const commitChessMove = useCallback(
     (move: ChessMove) => {
       setSelected(null);
-      setDragFrom(null);
       setHintMove(null);
 
       if (gameMode === 'online') {
@@ -428,7 +587,6 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
   // Commit interactive Checkers step (local vs online)
   const commitCheckersStep = useCallback(
     (from: Coord, to: Coord, recordUndoIfStart: boolean) => {
-      setDragFrom(null);
       setHintMove(null);
 
       if (gameMode === 'online') {
@@ -477,19 +635,24 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     }
   }, [checkersState.activeChain, checkersState.turn, effectiveGameType, gameMode, humanColor]);
 
-  // AI Turn Execution
+  // AI Turn Execution in Web Worker (zero UI lag!)
   useEffect(() => {
     if (!isAiTurn || screenState !== 'PLAYING' || pendingPromotion) return;
 
+    let cancelled = false;
+
     if (effectiveGameType === 'chess') {
       aiTimerRef.current = window.setTimeout(() => {
-        const move = chooseChessAIMove(localChessState, difficulty);
-        if (move) {
-          commitChessMove(move);
-        }
-      }, 360);
+        computeChessMoveAsync(localChessState, difficulty).then((move) => {
+          if (!cancelled && move) {
+            wasDraggedRef.current = false;
+            commitChessMove(move);
+          }
+        });
+      }, 240);
 
       return () => {
+        cancelled = true;
         if (aiTimerRef.current !== null) {
           window.clearTimeout(aiTimerRef.current);
           aiTimerRef.current = null;
@@ -502,23 +665,28 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
         aiCheckersQueueRef.current.length > 0
       ) {
         aiTimerRef.current = window.setTimeout(() => {
+          if (cancelled) return;
           const nextTo = aiCheckersQueueRef.current![0];
           aiCheckersQueueRef.current = aiCheckersQueueRef.current!.slice(1);
+          wasDraggedRef.current = false;
           commitCheckersStep(localCheckersState.activeChain!.current, nextTo, false);
-        }, 240);
+        }, 230);
       } else {
         aiTimerRef.current = window.setTimeout(() => {
-          const bestMove = chooseCheckersAIMove(localCheckersState, difficulty);
-          if (bestMove) {
-            const firstFrom = bestMove.path[0];
-            const firstTo = bestMove.path[1];
-            aiCheckersQueueRef.current = bestMove.path.slice(2);
-            commitCheckersStep(firstFrom, firstTo, true);
-          }
-        }, 360);
+          computeCheckersMoveAsync(localCheckersState, difficulty).then((bestMove) => {
+            if (!cancelled && bestMove) {
+              const firstFrom = bestMove.path[0];
+              const firstTo = bestMove.path[1];
+              aiCheckersQueueRef.current = bestMove.path.slice(2);
+              wasDraggedRef.current = false;
+              commitCheckersStep(firstFrom, firstTo, true);
+            }
+          });
+        }, 240);
       }
 
       return () => {
+        cancelled = true;
         if (aiTimerRef.current !== null) {
           window.clearTimeout(aiTimerRef.current);
           aiTimerRef.current = null;
@@ -539,25 +707,28 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
 
   // Attempt move from `from` -> `to`
   const tryExecuteMove = useCallback(
-    (from: Coord, to: Coord) => {
-      if (inputLocked || finalResult || screenState !== 'PLAYING') return;
+    (from: Coord, to: Coord): boolean => {
+      if (inputLocked || finalResult || screenState !== 'PLAYING') return false;
 
       if (effectiveGameType === 'chess') {
         const candidates = legalChessMoves.filter(
           (m) => sameCoord(m.from, from) && sameCoord(m.to, to)
         );
-        if (candidates.length === 0) return;
+        if (candidates.length === 0) return false;
 
         if (candidates.length > 1 && candidates.some((m) => m.promotion)) {
           setPendingPromotion({ from, to, candidates });
-          return;
+          return true;
         }
         commitChessMove(candidates[0]);
+        return true;
       } else {
         const targets = getInteractiveCheckersTargets(checkersState, from);
         if (targets.some((t) => sameCoord(t, to))) {
           commitCheckersStep(from, to, true);
+          return true;
         }
+        return false;
       }
     },
     [
@@ -573,63 +744,174 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
   );
 
   // Square Click Handler
-  const handleSquareClick = (row: number, col: number) => {
-    if (inputLocked || finalResult || screenState !== 'PLAYING') return;
-    const clicked: Coord = { row, col };
+  const handleSquareClick = useCallback(
+    (row: number, col: number) => {
+      if (suppressNextClickRef.current) {
+        suppressNextClickRef.current = false;
+        return;
+      }
+      if (inputLocked || finalResult || screenState !== 'PLAYING') return;
+      const clicked: Coord = { row, col };
 
-    if (effectiveGameType === 'checkers' && checkersState.activeChain) {
-      if (validTargets.some((t) => sameCoord(t, clicked))) {
+      if (effectiveGameType === 'checkers' && checkersState.activeChain) {
+        if (validTargetsSet.has(`${row},${col}`)) {
+          wasDraggedRef.current = false;
+          tryExecuteMove(checkersState.activeChain.current, clicked);
+        }
+        return;
+      }
+
+      if (selected && validTargetsSet.has(`${row},${col}`)) {
         wasDraggedRef.current = false;
-        tryExecuteMove(checkersState.activeChain.current, clicked);
+        tryExecuteMove(selected, clicked);
+        return;
       }
-      return;
-    }
 
-    if (selected && validTargets.some((t) => sameCoord(t, clicked))) {
-      wasDraggedRef.current = false;
-      tryExecuteMove(selected, clicked);
-      return;
-    }
+      const piece =
+        effectiveGameType === 'chess'
+          ? chessState.board[row][col]
+          : checkersState.board[row][col];
 
-    const piece =
-      effectiveGameType === 'chess'
-        ? chessState.board[row][col]
-        : checkersState.board[row][col];
-
-    if (piece && piece.color === activeTurn) {
-      if (sameCoord(selected, clicked)) {
-        setSelected(null);
+      if (piece && piece.color === activeTurn) {
+        if (sameCoord(selected, clicked)) {
+          setSelected(null);
+        } else {
+          setSelected(clicked);
+        }
       } else {
-        setSelected(clicked);
+        setSelected(null);
       }
-    } else {
-      setSelected(null);
-    }
-  };
+    },
+    [
+      activeTurn,
+      checkersState.activeChain,
+      checkersState.board,
+      chessState.board,
+      effectiveGameType,
+      finalResult,
+      inputLocked,
+      screenState,
+      selected,
+      tryExecuteMove,
+      validTargetsSet,
+    ]
+  );
 
-  // Drag-and-drop handlers
-  const handleDragStart = (row: number, col: number) => {
-    if (inputLocked || finalResult || screenState !== 'PLAYING') return;
-    if (effectiveGameType === 'checkers' && checkersState.activeChain) {
-      if (!sameCoord({ row, col }, checkersState.activeChain.current)) return;
-    }
-    const piece =
-      effectiveGameType === 'chess'
-        ? chessState.board[row][col]
-        : checkersState.board[row][col];
-    if (!piece || piece.color !== activeTurn) return;
+  const topColor: PlayerColor = flipped ? 'w' : 'b';
+  const bottomColor: PlayerColor = flipped ? 'b' : 'w';
+  const faceToFaceTopColor: PlayerColor | null =
+    gameMode === 'pvp' && faceToFace ? topColor : null;
 
-    const coord = { row, col };
-    setDragFrom(coord);
-    setSelected(coord);
-  };
+  // 60fps Pointer Drag Handler (zero HTML5 drag ghost lag)
+  const handlePiecePointerDown = useCallback(
+    (e: React.PointerEvent, row: number, col: number) => {
+      if (e.button !== 0 || inputLocked || finalResult || screenState !== 'PLAYING') return;
+      if (effectiveGameType === 'checkers' && checkersState.activeChain) {
+        if (!sameCoord({ row, col }, checkersState.activeChain.current)) return;
+      }
 
-  const handleDrop = (row: number, col: number) => {
-    if (!dragFrom) return;
-    wasDraggedRef.current = true;
-    tryExecuteMove(dragFrom, { row, col });
-    setDragFrom(null);
-  };
+      const chessPiece = effectiveGameType === 'chess' ? chessState.board[row][col] : null;
+      const checkersPiece =
+        effectiveGameType === 'checkers' ? checkersState.board[row][col] : null;
+      const piece = chessPiece ?? checkersPiece;
+      if (!piece || piece.color !== activeTurn) return;
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origin: Coord = { row, col };
+      const rotate180 = Boolean(faceToFaceTopColor && piece.color === faceToFaceTopColor);
+      let dragging = false;
+      let lastHoverKey = '';
+
+      const getCoordFromPoint = (clientX: number, clientY: number): Coord | null => {
+        const gridEl = boardContainerRef.current;
+        if (!gridEl) return null;
+        const rect = gridEl.getBoundingClientRect();
+        if (
+          clientX < rect.left ||
+          clientX > rect.right ||
+          clientY < rect.top ||
+          clientY > rect.bottom
+        ) {
+          return null;
+        }
+        const cIdx = Math.min(7, Math.max(0, Math.floor(((clientX - rect.left) / rect.width) * 8)));
+        const rIdx = Math.min(7, Math.max(0, Math.floor(((clientY - rect.top) / rect.height) * 8)));
+        return {
+          row: flipped ? 7 - rIdx : rIdx,
+          col: flipped ? 7 - cIdx : cIdx,
+        };
+      };
+
+      const onPointerMove = (moveEvt: PointerEvent) => {
+        const dx = moveEvt.clientX - startX;
+        const dy = moveEvt.clientY - startY;
+        if (!dragging && dx * dx + dy * dy > 36) {
+          dragging = true;
+          const rect = boardContainerRef.current?.getBoundingClientRect();
+          const squareSize = rect ? rect.width / 8 : 64;
+          setSelected(origin);
+          setDragVisual({
+            from: origin,
+            size: squareSize,
+            initX: moveEvt.clientX,
+            initY: moveEvt.clientY,
+            chessPiece,
+            checkersPiece,
+            rotate180,
+          });
+        }
+
+        if (dragging) {
+          const rect = boardContainerRef.current?.getBoundingClientRect();
+          const half = rect ? rect.width / 16 : 32;
+          if (dragOverlayRef.current) {
+            dragOverlayRef.current.style.transform = `translate3d(${moveEvt.clientX - half}px, ${moveEvt.clientY - half}px, 0)`;
+          }
+          const hc = getCoordFromPoint(moveEvt.clientX, moveEvt.clientY);
+          const hk = hc ? `${hc.row},${hc.col}` : '';
+          if (hk !== lastHoverKey) {
+            lastHoverKey = hk;
+            setHoverCoord(hc);
+          }
+        }
+      };
+
+      const onPointerUp = (upEvt: PointerEvent) => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
+
+        if (dragging) {
+          suppressNextClickRef.current = true;
+          const dropCoord = getCoordFromPoint(upEvt.clientX, upEvt.clientY);
+          setDragVisual(null);
+          setHoverCoord(null);
+          if (dropCoord && !sameCoord(dropCoord, origin)) {
+            wasDraggedRef.current = true;
+            tryExecuteMove(origin, dropCoord);
+          }
+        }
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerUp);
+    },
+    [
+      activeTurn,
+      checkersState.activeChain,
+      checkersState.board,
+      chessState.board,
+      effectiveGameType,
+      faceToFaceTopColor,
+      finalResult,
+      flipped,
+      inputLocked,
+      screenState,
+      tryExecuteMove,
+    ]
+  );
 
   // Undo Handler (local modes only)
   const handleUndo = useCallback(() => {
@@ -676,15 +958,17 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     screenState,
   ]);
 
-  // Hint Handler (local modes only)
+  // Hint Handler (async in Web Worker)
   const handleHint = useCallback(() => {
     if (gameMode === 'online' || isAiTurn || finalResult || screenState !== 'PLAYING') return;
     if (effectiveGameType === 'chess') {
-      const m = chooseChessAIMove(localChessState, 'hard');
-      if (m) setHintMove({ from: m.from, to: m.to });
+      computeChessMoveAsync(localChessState, 'hard').then((m) => {
+        if (m) setHintMove({ from: m.from, to: m.to });
+      });
     } else {
-      const m = chooseCheckersAIMove(localCheckersState, 'hard');
-      if (m) setHintMove({ from: m.path[0], to: m.path[1] });
+      computeCheckersMoveAsync(localCheckersState, 'hard').then((m) => {
+        if (m) setHintMove({ from: m.path[0], to: m.path[1] });
+      });
     }
   }, [
     effectiveGameType,
@@ -800,8 +1084,15 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     legalCheckersMoves,
   ]);
 
-  const topColor: PlayerColor = flipped ? 'w' : 'b';
-  const bottomColor: PlayerColor = flipped ? 'b' : 'w';
+  const capturedChainSet = useMemo(() => {
+    const s = new Set<string>();
+    if (effectiveGameType === 'checkers' && checkersState.activeChain) {
+      for (const cap of checkersState.activeChain.capturedSoFar) {
+        s.add(`${cap.row},${cap.col}`);
+      }
+    }
+    return s;
+  }, [checkersState.activeChain, effectiveGameType]);
 
   const getPlayerLabel = (color: PlayerColor) => {
     const colorName = color === 'w' ? 'Oq' : 'Qora';
@@ -965,9 +1256,6 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     );
   };
 
-  const rows = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
-  const cols = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
-
   const lastMove =
     effectiveGameType === 'chess' ? chessState.lastMove : checkersState.lastMove;
   const totalCaptures =
@@ -1023,12 +1311,28 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
             !inputLocked &&
             !finalResult && (
               <span className="text-xs font-semibold text-amber-400 whitespace-nowrap">
-                · Urish majburiy
+                · {checkersState.activeChain ? 'Urishni davom ettiring' : 'Urish majburiy'}
               </span>
             )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {gameMode === 'pvp' && (
+            <button
+              type="button"
+              onClick={() => setFaceToFace((v) => !v)}
+              title="Donalarni yuzma-yuz qo'yish"
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                faceToFace
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                  : 'border-[#F5EFE6]/10 bg-[#231B16] text-[#D4C7B6] hover:border-[#F5EFE6]/25 hover:text-white'
+              }`}
+            >
+              <FlipVertical2 className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden sm:inline">Yuzma-yuz</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={cycleTheme}
@@ -1070,180 +1374,35 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
 
           {/* 8x8 Interactive Board */}
           <div
+            ref={boardContainerRef}
             className={`relative aspect-square w-[min(calc(100dvh-210px),calc(100vw-24px),640px)] lg:w-[min(calc(100dvh-195px),calc(100vw-400px),680px)] rounded-xl border-[6px] p-0.5 shadow-[0_24px_60px_rgba(0,0,0,0.65)] ${themeCfg.frame}`}
           >
-            <div className="grid h-full w-full grid-cols-8 grid-rows-8 overflow-hidden rounded-[6px]">
-              {rows.map((r, rIdx) =>
-                cols.map((c, cIdx) => {
-                  const isDark = (r + c) % 2 === 1;
-                  const coord: Coord = { row: r, col: c };
-                  const isSelected = sameCoord(selected, coord);
-                  const isLastFrom = sameCoord(lastMove?.from, coord);
-                  const isLastTo = sameCoord(lastMove?.to, coord);
-                  const isHintFrom = sameCoord(hintMove?.from, coord);
-                  const isHintTo = sameCoord(hintMove?.to, coord);
-                  const isTarget = validTargets.some((t) => sameCoord(t, coord));
-                  const isCheckedKing = sameCoord(checkedKingPos, coord);
-                  const isMandatoryOrigin = checkersMandatoryOriginKeys.has(`${r},${c}`);
-
-                  const chessPiece =
-                    effectiveGameType === 'chess' ? chessState.board[r][c] : null;
-                  const checkersPiece =
-                    effectiveGameType === 'checkers' ? checkersState.board[r][c] : null;
-                  const hasPiece = Boolean(chessPiece || checkersPiece);
-
-                  const isDimmedCapturedInChain =
-                    effectiveGameType === 'checkers' &&
-                    Boolean(
-                      checkersState.activeChain?.capturedSoFar.some((cap) =>
-                        sameCoord(cap, coord)
-                      )
-                    );
-
-                  const canInteractPiece = Boolean(
-                    !inputLocked &&
-                      !finalResult &&
-                      screenState === 'PLAYING' &&
-                      ((chessPiece && chessPiece.color === activeTurn) ||
-                        (checkersPiece &&
-                          checkersPiece.color === activeTurn &&
-                          (!checkersState.activeChain ||
-                            sameCoord(checkersState.activeChain.current, coord))))
-                  );
-
-                  const showRankLabel = cIdx === 0;
-                  const showFileLabel = rIdx === 7;
-
-                  // Smooth piece slide offset from previous square to destination
-                  const shouldSlide =
-                    isLastTo && Boolean(lastMove) && !wasDraggedRef.current;
-                  const dx =
-                    shouldSlide && lastMove
-                      ? (flipped ? -1 : 1) * (lastMove.from.col - lastMove.to.col)
-                      : 0;
-                  const dy =
-                    shouldSlide && lastMove
-                      ? (flipped ? -1 : 1) * (lastMove.from.row - lastMove.to.row)
-                      : 0;
-
-                  return (
-                    <button
-                      key={`${r}-${c}`}
-                      type="button"
-                      onClick={() => handleSquareClick(r, c)}
-                      onDragOver={(e) => {
-                        if (dragFrom) e.preventDefault();
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        handleDrop(r, c);
-                      }}
-                      aria-label={`${FILES[c]}${8 - r}`}
-                      className={`relative flex items-center justify-center focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-amber-400 ${
-                        isDark ? themeCfg.dark : themeCfg.light
-                      }`}
-                    >
-                      {(isLastFrom || isLastTo) && (
-                        <div className="pointer-events-none absolute inset-0 bg-amber-400/25" />
-                      )}
-
-                      {isSelected && (
-                        <div className="pointer-events-none absolute inset-0 bg-amber-500/35 ring-2 ring-inset ring-amber-300" />
-                      )}
-
-                      {isMandatoryOrigin && !isSelected && (
-                        <div className="pointer-events-none absolute inset-1 rounded-full ring-2 ring-amber-400/75" />
-                      )}
-
-                      {(isHintFrom || isHintTo) && (
-                        <div className="pointer-events-none absolute inset-0 bg-emerald-400/30 ring-2 ring-inset ring-emerald-300" />
-                      )}
-
-                      {isCheckedKing && (
-                        <div className="animate-check-ring pointer-events-none absolute inset-0 bg-red-600/45 ring-2 ring-inset ring-red-400" />
-                      )}
-
-                      {showRankLabel && (
-                        <span
-                          className={`pointer-events-none absolute left-1 top-0.5 font-mono-tabular text-[10px] font-semibold leading-none ${
-                            isDark ? themeCfg.coordDark : themeCfg.coordLight
-                          } opacity-80`}
-                        >
-                          {8 - r}
-                        </span>
-                      )}
-
-                      {showFileLabel && (
-                        <span
-                          className={`pointer-events-none absolute bottom-0.5 right-1 font-mono-tabular text-[10px] font-semibold leading-none ${
-                            isDark ? themeCfg.coordDark : themeCfg.coordLight
-                          } opacity-80`}
-                        >
-                          {FILES[c]}
-                        </span>
-                      )}
-
-                      {chessPiece && (
-                        <motion.div
-                          key={isLastTo ? `chess-${moveStepIndex}-${r}-${c}` : `chess-${r}-${c}`}
-                          initial={
-                            shouldSlide
-                              ? { x: `${dx * 100}%`, y: `${dy * 100}%`, scale: 1.07 }
-                              : false
-                          }
-                          animate={{ x: '0%', y: '0%', scale: 1 }}
-                          transition={{ duration: 0.19, ease: [0.22, 1, 0.36, 1] }}
-                          draggable={canInteractPiece}
-                          onDragStart={() => handleDragStart(r, c)}
-                          className={`relative z-10 h-[84%] w-[84%] transition-transform duration-150 ${
-                            canInteractPiece
-                              ? 'cursor-grab active:cursor-grabbing hover:scale-[1.04]'
-                              : 'cursor-default'
-                          }`}
-                        >
-                          <ChessPieceSvg type={chessPiece.type} color={chessPiece.color} />
-                        </motion.div>
-                      )}
-
-                      {checkersPiece && (
-                        <motion.div
-                          key={
-                            isLastTo ? `checkers-${moveStepIndex}-${r}-${c}` : `checkers-${r}-${c}`
-                          }
-                          initial={
-                            shouldSlide
-                              ? { x: `${dx * 100}%`, y: `${dy * 100}%`, scale: 1.07 }
-                              : false
-                          }
-                          animate={{ x: '0%', y: '0%', scale: 1 }}
-                          transition={{ duration: 0.19, ease: [0.22, 1, 0.36, 1] }}
-                          draggable={canInteractPiece}
-                          onDragStart={() => handleDragStart(r, c)}
-                          className={`relative z-10 h-[82%] w-[82%] transition-transform duration-150 ${
-                            canInteractPiece
-                              ? 'cursor-grab active:cursor-grabbing hover:scale-[1.04]'
-                              : 'cursor-default'
-                          }`}
-                        >
-                          <CheckersPieceSvg
-                            color={checkersPiece.color}
-                            isKing={checkersPiece.isKing}
-                            dimmed={isDimmedCapturedInChain}
-                          />
-                        </motion.div>
-                      )}
-
-                      {isTarget && !hasPiece && (
-                        <span className="pointer-events-none relative z-20 h-[26%] w-[26%] rounded-full bg-[#16110E]/45 ring-2 ring-amber-300/75" />
-                      )}
-                      {isTarget && hasPiece && (
-                        <span className="pointer-events-none absolute inset-[6%] z-20 rounded-full border-[3.5px] border-amber-400/90" />
-                      )}
-                    </button>
-                  );
-                })
-              )}
-            </div>
+            <BoardGrid
+              effectiveGameType={effectiveGameType}
+              chessBoard={chessState.board}
+              checkersBoard={checkersState.board}
+              flipped={flipped}
+              themeCfg={themeCfg}
+              selected={selected}
+              lastMove={lastMove}
+              hintMove={hintMove}
+              validTargetsSet={validTargetsSet}
+              hoverCoord={hoverCoord}
+              checkedKingPos={checkedKingPos}
+              checkersMandatoryOriginKeys={checkersMandatoryOriginKeys}
+              capturedChainSet={capturedChainSet}
+              activeChainCurrent={checkersState.activeChain?.current ?? null}
+              dragOrigin={dragVisual?.from ?? null}
+              inputLocked={inputLocked}
+              hasResult={Boolean(finalResult)}
+              isPlaying={screenState === 'PLAYING'}
+              activeTurn={activeTurn}
+              faceToFaceTopColor={faceToFaceTopColor}
+              slideMoveId={moveStepIndex}
+              skipSlide={wasDraggedRef.current}
+              onSquareClick={handleSquareClick}
+              onPiecePointerDown={handlePiecePointerDown}
+            />
           </div>
 
           <div className="w-[min(calc(100dvh-210px),calc(100vw-24px),640px)] lg:w-[min(calc(100dvh-195px),calc(100vw-400px),680px)]">
@@ -1253,7 +1412,6 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
 
         {/* Right Side Control, Move Ledger & Online Chat Panel */}
         <aside className="flex w-full max-w-[640px] shrink-0 flex-col justify-between rounded-xl border border-[#F5EFE6]/10 bg-[#1C1511] p-3 lg:w-76 lg:p-4">
-          {/* Incoming Online Draw Offer Banner */}
           {incomingDrawOffer && (
             <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5">
               <p className="mb-2 text-xs font-medium text-amber-200">
@@ -1353,7 +1511,7 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
                     onlineSnapshot?.chat.map((msg) => (
                       <div key={msg.id} className="rounded-lg bg-[#241B16] px-2.5 py-1.5">
                         <span className="font-semibold text-amber-300">{msg.senderName}: </span>
-                        <span className="text-[#EDE4D8] break-words">{msg.text}</span>
+                        <span className="break-words text-[#EDE4D8]">{msg.text}</span>
                       </div>
                     ))
                   )}
@@ -1463,6 +1621,38 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
           </div>
         </aside>
       </main>
+
+      {/* 60fps Floating Drag Piece Overlay */}
+      {dragVisual && (
+        <div
+          ref={dragOverlayRef}
+          style={{
+            width: dragVisual.size,
+            height: dragVisual.size,
+            transform: `translate3d(${dragVisual.initX - dragVisual.size / 2}px, ${dragVisual.initY - dragVisual.size / 2}px, 0)`,
+          }}
+          className="pointer-events-none fixed left-0 top-0 z-50 flex items-center justify-center will-change-transform"
+        >
+          <div
+            style={{
+              transform: dragVisual.rotate180 ? 'rotate(180deg) scale(1.12)' : 'scale(1.12)',
+            }}
+            className="h-[88%] w-[88%] drop-shadow-[0_12px_20px_rgba(0,0,0,0.65)]"
+          >
+            {dragVisual.chessPiece ? (
+              <ChessPieceSvg
+                type={dragVisual.chessPiece.type}
+                color={dragVisual.chessPiece.color}
+              />
+            ) : dragVisual.checkersPiece ? (
+              <CheckersPieceSvg
+                color={dragVisual.checkersPiece.color}
+                isKing={dragVisual.checkersPiece.isKing}
+              />
+            ) : null}
+          </div>
+        </div>
+      )}
 
       {/* Waiting Room Overlay (Online Host) */}
       {waitingForOpponent && onlineSnapshot && (

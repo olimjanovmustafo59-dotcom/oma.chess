@@ -739,13 +739,26 @@ function fastApplyMove(state: ChessState, move: ChessMove): ChessState {
   };
 }
 
+interface ChessSearchContext {
+  deadline: number;
+  nodes: number;
+  aborted: boolean;
+}
+
 function quiesce(
   state: ChessState,
   alpha: number,
   beta: number,
   perspective: PlayerColor,
-  qDepth: number
+  qDepth: number,
+  ctx: ChessSearchContext
 ): number {
+  ctx.nodes += 1;
+  if ((ctx.nodes & 63) === 0 && Date.now() > ctx.deadline) {
+    ctx.aborted = true;
+    return evaluateBoard(state.board, perspective);
+  }
+
   const standPat = evaluateBoard(state.board, perspective);
   const maximizing = state.turn === perspective;
 
@@ -759,9 +772,10 @@ function quiesce(
       .sort((x, y) => scoreMoveHeuristic(y) - scoreMoveHeuristic(x));
     for (const move of captures) {
       const next = fastApplyMove(state, move);
-      const score = quiesce(next, a, beta, perspective, qDepth - 1);
+      const score = quiesce(next, a, beta, perspective, qDepth - 1, ctx);
       if (score >= beta) return beta;
       if (score > a) a = score;
+      if (ctx.aborted) break;
     }
     return a;
   } else {
@@ -772,9 +786,10 @@ function quiesce(
       .sort((x, y) => scoreMoveHeuristic(y) - scoreMoveHeuristic(x));
     for (const move of captures) {
       const next = fastApplyMove(state, move);
-      const score = quiesce(next, alpha, b, perspective, qDepth - 1);
+      const score = quiesce(next, alpha, b, perspective, qDepth - 1, ctx);
       if (score <= alpha) return alpha;
       if (score < b) b = score;
+      if (ctx.aborted) break;
     }
     return b;
   }
@@ -786,8 +801,15 @@ function alphaBeta(
   alpha: number,
   beta: number,
   perspective: PlayerColor,
-  useQuiescence: boolean
+  useQuiescence: boolean,
+  ctx: ChessSearchContext
 ): number {
+  ctx.nodes += 1;
+  if ((ctx.nodes & 63) === 0 && Date.now() > ctx.deadline) {
+    ctx.aborted = true;
+    return evaluateBoard(state.board, perspective);
+  }
+
   const legalMoves = getLegalChessMoves(state, state.turn);
   const maximizing = state.turn === perspective;
 
@@ -803,7 +825,7 @@ function alphaBeta(
 
   if (depth === 0) {
     return useQuiescence
-      ? quiesce(state, alpha, beta, perspective, 2)
+      ? quiesce(state, alpha, beta, perspective, 2, ctx)
       : evaluateBoard(state.board, perspective);
   }
 
@@ -814,10 +836,10 @@ function alphaBeta(
     let a = alpha;
     for (const move of legalMoves) {
       const next = fastApplyMove(state, move);
-      const val = alphaBeta(next, depth - 1, a, beta, perspective, useQuiescence);
+      const val = alphaBeta(next, depth - 1, a, beta, perspective, useQuiescence, ctx);
       if (val > maxEval) maxEval = val;
       if (val > a) a = val;
-      if (beta <= a) break;
+      if (beta <= a || ctx.aborted) break;
     }
     return maxEval;
   } else {
@@ -825,10 +847,10 @@ function alphaBeta(
     let b = beta;
     for (const move of legalMoves) {
       const next = fastApplyMove(state, move);
-      const val = alphaBeta(next, depth - 1, alpha, b, perspective, useQuiescence);
+      const val = alphaBeta(next, depth - 1, alpha, b, perspective, useQuiescence, ctx);
       if (val < minEval) minEval = val;
       if (val < b) b = val;
-      if (b <= alpha) break;
+      if (b <= alpha || ctx.aborted) break;
     }
     return minEval;
   }
@@ -837,17 +859,42 @@ function alphaBeta(
 export function chooseChessAIMove(state: ChessState, difficulty: Difficulty): ChessMove | null {
   const legalMoves = getLegalChessMoves(state, state.turn);
   if (legalMoves.length === 0) return null;
+  if (legalMoves.length === 1) return legalMoves[0];
 
   const perspective = state.turn;
   const depth = difficulty === 'easy' ? 1 : difficulty === 'medium' ? 2 : 3;
   const useQuiescence = difficulty === 'hard';
+  const budgetMs = difficulty === 'easy' ? 100 : difficulty === 'medium' ? 220 : 420;
+  const ctx: ChessSearchContext = {
+    deadline: Date.now() + budgetMs,
+    nodes: 0,
+    aborted: false,
+  };
 
   legalMoves.sort((a, b) => scoreMoveHeuristic(b) - scoreMoveHeuristic(a));
 
   const scored: { move: ChessMove; score: number }[] = [];
+  let rootAlpha = -Infinity;
+
   for (const move of legalMoves) {
     const next = fastApplyMove(state, move);
-    const score = alphaBeta(next, depth - 1, -Infinity, Infinity, perspective, useQuiescence);
+    if (ctx.aborted) {
+      scored.push({ move, score: evaluateBoard(next.board, perspective) });
+      continue;
+    }
+    // In easy/medium we keep full window on root so near-best randomization has accurate scores;
+    // in hard mode we propagate rootAlpha - 1 for fast pruning while keeping ties.
+    const alphaWindow = difficulty === 'hard' && rootAlpha > -Infinity ? rootAlpha - 1 : -Infinity;
+    const score = alphaBeta(
+      next,
+      depth - 1,
+      alphaWindow,
+      Infinity,
+      perspective,
+      useQuiescence,
+      ctx
+    );
+    if (score > rootAlpha) rootAlpha = score;
     scored.push({ move, score });
   }
 

@@ -14,7 +14,7 @@ import {
   SideChoice,
   TimeControlSeconds,
 } from './types/game';
-import { OnlineRoomSnapshot, onlineClient } from './utils/onlineClient';
+import { OnlineRoomSnapshot, OnlineTransport, onlineClient } from './utils/onlineClient';
 
 const STATS_KEY = 'shaxmat_shashka_stats_v1';
 const PLAYER_NAME_KEY = 'shaxmat_shashka_player_name_v1';
@@ -66,6 +66,9 @@ export default function App() {
   });
   const [isPublicRoom, setIsPublicRoom] = useState<boolean>(true);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [onlineTransport, setOnlineTransport] = useState<OnlineTransport>(() =>
+    onlineClient.getTransport()
+  );
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [onlineSnapshot, setOnlineSnapshot] = useState<OnlineRoomSnapshot | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
@@ -95,6 +98,9 @@ export default function App() {
     const offConn = onlineClient.on('connection', (connected) => {
       setWsConnected(connected);
     });
+    const offTransport = onlineClient.on('transport', (mode) => {
+      setOnlineTransport(mode);
+    });
     const offLobby = onlineClient.on('lobby', (rooms) => {
       setPublicRooms(rooms);
     });
@@ -114,6 +120,7 @@ export default function App() {
 
     return () => {
       offConn();
+      offTransport();
       offLobby();
       offJoined();
       offState();
@@ -239,6 +246,7 @@ export default function App() {
           setIsPublicRoom={setIsPublicRoom}
           publicRooms={publicRooms}
           wsConnected={wsConnected}
+          onlineTransport={onlineTransport}
           onlineError={onlineError}
           clearOnlineError={() => setOnlineError(null)}
           stats={stats}

@@ -9,6 +9,7 @@ import {
   SideChoice,
   TimeControlSeconds,
 } from '../types/game';
+import type { OnlineTransport } from '../utils/onlineClient';
 
 interface TitleScreenProps {
   gameType: GameType;
@@ -29,6 +30,7 @@ interface TitleScreenProps {
   setIsPublicRoom: (v: boolean) => void;
   publicRooms: PublicRoomSummary[];
   wsConnected: boolean;
+  onlineTransport: OnlineTransport;
   onlineError: string | null;
   clearOnlineError: () => void;
   stats: GameStats;
@@ -59,6 +61,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   setIsPublicRoom,
   publicRooms,
   wsConnected,
+  onlineTransport,
   onlineError,
   clearOnlineError,
   stats,
@@ -361,7 +364,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     />
                   </div>
                   <div className="pt-5 text-xs text-[#A89885] whitespace-nowrap">
-                    {wsConnected ? 'Serverga ulangan' : 'Ulanmoqda...'}
+                    {wsConnected
+                      ? onlineTransport === 'p2p'
+                        ? 'P2P tayyor'
+                        : 'Serverga ulangan'
+                      : 'Ulanmoqda...'}
                   </div>
                 </div>
 
@@ -395,7 +402,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     }`}
                   >
                     <LogIn className="h-3.5 w-3.5" />
-                    <span>Xonaga kirish ({publicRooms.length})</span>
+                    <span>
+                      {onlineTransport === 'ws'
+                        ? `Xonaga kirish (${publicRooms.length})`
+                        : 'Kod bilan kirish'}
+                    </span>
                   </button>
                 </div>
 
@@ -479,15 +490,17 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       </div>
                     </div>
 
-                    <label className="flex cursor-pointer items-center justify-between rounded-lg border border-[#F5EFE6]/10 bg-[#140F0C] px-3 py-2 text-xs">
-                      <span className="text-[#D4C7B6]">Ochiq xona (barchaga ko'rinsin)</span>
-                      <input
-                        type="checkbox"
-                        checked={isPublicRoom}
-                        onChange={(e) => setIsPublicRoom(e.target.checked)}
-                        className="h-4 w-4 accent-amber-500"
-                      />
-                    </label>
+                    {onlineTransport === 'ws' && (
+                      <label className="flex cursor-pointer items-center justify-between rounded-lg border border-[#F5EFE6]/10 bg-[#140F0C] px-3 py-2 text-xs">
+                        <span className="text-[#D4C7B6]">Ochiq xona (barchaga ko'rinsin)</span>
+                        <input
+                          type="checkbox"
+                          checked={isPublicRoom}
+                          onChange={(e) => setIsPublicRoom(e.target.checked)}
+                          className="h-4 w-4 accent-amber-500"
+                        />
+                      </label>
+                    )}
 
                     <button
                       type="button"
@@ -525,44 +538,50 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       </button>
                     </form>
 
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between text-xs text-[#A89885]">
-                        <span>Ochiq xonalar</span>
-                        <RefreshCw className="h-3 w-3 opacity-60" />
-                      </div>
-                      <div className="ledger-scroll max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
-                        {publicRooms.length === 0 ? (
-                          <div className="rounded-lg border border-[#F5EFE6]/8 bg-[#140F0C]/80 px-3 py-4 text-center text-xs text-[#8C7B68]">
-                            Hozircha ochiq xona yo'q — o'zingiz yarating yoki kod kiriting
-                          </div>
-                        ) : (
-                          publicRooms.map((r) => (
-                            <div
-                              key={r.roomId}
-                              className="flex items-center justify-between gap-2 rounded-lg border border-[#F5EFE6]/10 bg-[#140F0C] px-3 py-2"
-                            >
-                              <div className="min-w-0">
-                                <div className="truncate text-xs font-semibold text-[#F5EFE6]">
-                                  {r.hostName}
-                                </div>
-                                <div className="text-[11px] text-[#A89885] font-mono-tabular">
-                                  {r.gameType === 'chess' ? 'Shaxmat' : 'Shashka'} ·{' '}
-                                  {r.timeControl === 0 ? 'Cheksiz' : `${r.timeControl / 60} daq`} ·{' '}
-                                  {r.roomId}
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => onJoinOnlineRoom(r.roomId)}
-                                className="rounded-md bg-amber-600/90 px-3 py-1.5 text-xs font-semibold text-[#16100C] hover:bg-amber-500 whitespace-nowrap shrink-0"
-                              >
-                                Qo'shilish
-                              </button>
+                    {onlineTransport === 'ws' ? (
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between text-xs text-[#A89885]">
+                          <span>Ochiq xonalar</span>
+                          <RefreshCw className="h-3 w-3 opacity-60" />
+                        </div>
+                        <div className="ledger-scroll max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+                          {publicRooms.length === 0 ? (
+                            <div className="rounded-lg border border-[#F5EFE6]/8 bg-[#140F0C]/80 px-3 py-4 text-center text-xs text-[#8C7B68]">
+                              Hozircha ochiq xona yo'q — o'zingiz yarating yoki kod kiriting
                             </div>
-                          ))
-                        )}
+                          ) : (
+                            publicRooms.map((r) => (
+                              <div
+                                key={r.roomId}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-[#F5EFE6]/10 bg-[#140F0C] px-3 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-semibold text-[#F5EFE6]">
+                                    {r.hostName}
+                                  </div>
+                                  <div className="text-[11px] text-[#A89885] font-mono-tabular">
+                                    {r.gameType === 'chess' ? 'Shaxmat' : 'Shashka'} ·{' '}
+                                    {r.timeControl === 0 ? 'Cheksiz' : `${r.timeControl / 60} daq`} ·{' '}
+                                    {r.roomId}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => onJoinOnlineRoom(r.roomId)}
+                                  className="rounded-md bg-amber-600/90 px-3 py-1.5 text-xs font-semibold text-[#16100C] hover:bg-amber-500 whitespace-nowrap shrink-0"
+                                >
+                                  Qo'shilish
+                                </button>
+                              </div>
+                            ))
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      <div className="rounded-lg border border-[#F5EFE6]/8 bg-[#140F0C]/80 px-3 py-3 text-xs text-[#A89885]">
+                        Do'stingiz yaratgan 6 xonali kodni kiriting yoki u yuborgan taklif havolasini oching.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

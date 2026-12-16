@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { RotateCcw, Home, Play, Trophy, Handshake, Copy, Check, Link2 } from 'lucide-react';
+import { RotateCcw, Home, Play, Trophy, Handshake, Copy, Check, Link2, Eye, Crown } from 'lucide-react';
 import { motion } from 'motion/react';
 import { ChessPieceType } from '../games/chessEngine';
 import { GameMode, GameResult, GameType, PlayerColor } from '../types/game';
@@ -207,6 +207,7 @@ interface GameOverModalProps {
   result: GameResult;
   movesCount: number;
   capturesCount: number;
+  onInspectBoard: () => void;
   onPlayAgain: () => void;
   onMainMenu: () => void;
 }
@@ -219,30 +220,50 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   result,
   movesCount,
   capturesCount,
+  onInspectBoard,
   onPlayAgain,
   onMainMenu,
 }) => {
   const isDraw = result.winner === 'draw';
-  const title = isDraw
-    ? 'Durang'
-    : result.winner === 'w'
-      ? "Oqlar g'alabasi!"
-      : "Qoralar g'alabasi!";
+  const isCheckmate = result.reason.startsWith('Mot!');
+  const isStalemate = result.reason.startsWith('Pat!');
+
+  const title = isCheckmate
+    ? 'Shoh va Mot!'
+    : isStalemate
+      ? 'Pat — Durang'
+      : isDraw
+        ? 'Durang'
+        : result.winner === 'w'
+          ? "Oqlar g'alabasi!"
+          : "Qoralar g'alabasi!";
 
   const iVotedRematch = Boolean(rematchVotes && rematchVotes[myColor]);
   const oppColor: PlayerColor = myColor === 'w' ? 'b' : 'w';
   const oppVotedRematch = Boolean(rematchVotes && rematchVotes[oppColor]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4">
       <motion.div
         initial={{ opacity: 0, scale: 0.94 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
         className="w-full max-w-sm rounded-xl border border-[#F5EFE6]/15 bg-[#1E1713] p-6 shadow-2xl"
       >
-        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/15 text-amber-400">
-          {isDraw ? <Handshake className="h-6 w-6" /> : <Trophy className="h-6 w-6" />}
+        <div
+          className={`mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full ${
+            isCheckmate
+              ? 'bg-red-500/18 text-amber-300 ring-1 ring-amber-400/40'
+              : 'bg-amber-500/15 text-amber-400'
+          }`}
+        >
+          {isDraw ? (
+            <Handshake className="h-6 w-6" />
+          ) : isCheckmate ? (
+            <Crown className="h-6 w-6" />
+          ) : (
+            <Trophy className="h-6 w-6" />
+          )}
         </div>
 
         <h2 className="mb-1 text-center font-display text-2xl font-bold text-[#FBF7EE]">
@@ -264,27 +285,38 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </p>
         )}
 
-        <div className="flex items-center gap-2.5">
+        <div className="space-y-2">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onPlayAgain}
+              disabled={gameMode === 'online' && iVotedRematch}
+              className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-[#16100C] hover:bg-amber-500 disabled:opacity-60 whitespace-nowrap"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>
+                {gameMode === 'online' && iVotedRematch
+                  ? 'Raqib kutilmoqda...'
+                  : "Qayta o'ynash"}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onMainMenu}
+              className="flex items-center justify-center gap-2 rounded-lg border border-[#F5EFE6]/15 bg-[#2A201A] px-4 py-2.5 text-sm font-medium text-[#E5DACB] hover:border-[#F5EFE6]/30 hover:text-white whitespace-nowrap"
+            >
+              <Home className="h-4 w-4" />
+              <span>Menyu</span>
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={onPlayAgain}
-            disabled={gameMode === 'online' && iVotedRematch}
-            className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-[#16100C] hover:bg-amber-500 disabled:opacity-60 whitespace-nowrap"
+            onClick={onInspectBoard}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#F5EFE6]/10 bg-transparent px-4 py-2 text-xs font-medium text-[#B8A896] hover:bg-[#2A201A] hover:text-white whitespace-nowrap"
           >
-            <RotateCcw className="h-4 w-4" />
-            <span>
-              {gameMode === 'online' && iVotedRematch
-                ? 'Raqib kutilmoqda...'
-                : "Qayta o'ynash"}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={onMainMenu}
-            className="flex items-center justify-center gap-2 rounded-lg border border-[#F5EFE6]/15 bg-[#2A201A] px-4 py-2.5 text-sm font-medium text-[#E5DACB] hover:border-[#F5EFE6]/30 hover:text-white whitespace-nowrap"
-          >
-            <Home className="h-4 w-4" />
-            <span>Menyu</span>
+            <Eye className="h-3.5 w-3.5" />
+            <span>Taxtani ko'rish</span>
           </button>
         </div>
       </motion.div>

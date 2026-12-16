@@ -138,6 +138,29 @@ class SoundEngine {
       osc.stop(now + idx * 0.09 + 0.38);
     });
   }
+
+  public playCheckmate(isWin: boolean) {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes = isWin
+      ? [392, 493.88, 587.33, 783.99, 987.77]
+      : [392, 349.23, 311.13, 261.63];
+
+    notes.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + idx * 0.085);
+      gain.gain.setValueAtTime(0.18, now + idx * 0.085);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.085 + 0.48);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.085);
+      osc.stop(now + idx * 0.085 + 0.5);
+    });
+  }
 }
 
 export const soundEngine = new SoundEngine();

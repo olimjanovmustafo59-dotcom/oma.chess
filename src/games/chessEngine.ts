@@ -726,6 +726,18 @@ function fastApplyMove(state: ChessState, move: ChessMove): ChessState {
       nextCastling.bQ = false;
     }
   }
+  if (move.piece.type === 'r') {
+    if (move.from.row === 7 && move.from.col === 7) nextCastling.wK = false;
+    if (move.from.row === 7 && move.from.col === 0) nextCastling.wQ = false;
+    if (move.from.row === 0 && move.from.col === 7) nextCastling.bK = false;
+    if (move.from.row === 0 && move.from.col === 0) nextCastling.bQ = false;
+  }
+  if (move.captured?.type === 'r') {
+    if (move.to.row === 7 && move.to.col === 7) nextCastling.wK = false;
+    if (move.to.row === 7 && move.to.col === 0) nextCastling.wQ = false;
+    if (move.to.row === 0 && move.to.col === 7) nextCastling.bK = false;
+    if (move.to.row === 0 && move.to.col === 0) nextCastling.bQ = false;
+  }
   let nextEnPassant: Coord | null = null;
   if (move.piece.type === 'p' && Math.abs(move.to.row - move.from.row) === 2) {
     nextEnPassant = { row: (move.from.row + move.to.row) / 2, col: move.from.col };

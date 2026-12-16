@@ -10,6 +10,7 @@ import {
   Pause,
   RefreshCw,
   Send,
+  Trophy,
   Undo2,
   User,
   Volume2,
@@ -85,27 +86,27 @@ const THEME_STYLES: Record<
 > = {
   walnut: {
     name: "Yong'oq",
-    light: 'bg-[#E7D5B8]',
-    dark: 'bg-[#8D5B3C]',
-    frame: 'border-[#3B281C] bg-[#241A13]',
-    coordLight: 'text-[#73482D]',
-    coordDark: 'text-[#EAD9BD]',
+    light: 'bg-[#EAD9BC]',
+    dark: 'bg-[#8B5738]',
+    frame: 'border-[#3E291C] bg-[#211710] ring-1 ring-amber-400/20',
+    coordLight: 'text-[#6D4228]',
+    coordDark: 'text-[#EFE1C6]',
   },
   olive: {
     name: 'Zaytun',
-    light: 'bg-[#ECECD0]',
-    dark: 'bg-[#6D8C54]',
-    frame: 'border-[#2B3924] bg-[#1B2417]',
-    coordLight: 'text-[#557040]',
-    coordDark: 'text-[#ECECD0]',
+    light: 'bg-[#EEEFD4]',
+    dark: 'bg-[#698950]',
+    frame: 'border-[#293722] bg-[#172014] ring-1 ring-amber-400/18',
+    coordLight: 'text-[#4F6B3B]',
+    coordDark: 'text-[#EEEFD4]',
   },
   slate: {
     name: 'Marmar',
-    light: 'bg-[#DCE2E8]',
-    dark: 'bg-[#5A6E80]',
-    frame: 'border-[#25303B] bg-[#171E25]',
-    coordLight: 'text-[#485A6A]',
-    coordDark: 'text-[#DCE2E8]',
+    light: 'bg-[#E1E7ED]',
+    dark: 'bg-[#566A7C]',
+    frame: 'border-[#242F3B] bg-[#151C23] ring-1 ring-slate-300/18',
+    coordLight: 'text-[#435464]',
+    coordDark: 'text-[#E1E7ED]',
   },
 };
 
@@ -147,6 +148,7 @@ interface BoardGridProps {
   validTargetsSet: Set<string>;
   hoverCoord: Coord | null;
   checkedKingPos: Coord | null;
+  isCheckmate: boolean;
   checkersMandatoryOriginKeys: Set<string>;
   capturedChainSet: Set<string>;
   activeChainCurrent: Coord | null;
@@ -175,6 +177,7 @@ const BoardGrid = React.memo<BoardGridProps>(
     validTargetsSet,
     hoverCoord,
     checkedKingPos,
+    isCheckmate,
     checkersMandatoryOriginKeys,
     capturedChainSet,
     activeChainCurrent,
@@ -193,7 +196,7 @@ const BoardGrid = React.memo<BoardGridProps>(
     const cols = flipped ? FLIPPED_INDICES : NORMAL_INDICES;
 
     return (
-      <div className="grid h-full w-full grid-cols-8 grid-rows-8 overflow-hidden rounded-[6px]">
+      <div className="grid h-full w-full grid-cols-8 grid-rows-8 overflow-hidden rounded-[6px] ring-1 ring-black/45">
         {rows.map((r, rIdx) =>
           cols.map((c, cIdx) => {
             const key = `${r},${c}`;
@@ -207,6 +210,7 @@ const BoardGrid = React.memo<BoardGridProps>(
             const isTarget = validTargetsSet.has(key);
             const isHoverTarget = sameCoord(hoverCoord, coord);
             const isCheckedKing = sameCoord(checkedKingPos, coord);
+            const isCheckmatedKing = isCheckmate && isCheckedKing;
             const isMandatoryOrigin = checkersMandatoryOriginKeys.has(key);
             const isDimmedCaptured = capturedChainSet.has(key);
             const isDragOrigin = sameCoord(dragOrigin, coord);
@@ -256,6 +260,7 @@ const BoardGrid = React.memo<BoardGridProps>(
                 isTarget={isTarget}
                 isHoverTarget={isHoverTarget}
                 isCheckedKing={isCheckedKing}
+                isCheckmatedKing={isCheckmatedKing}
                 isMandatoryOrigin={isMandatoryOrigin}
                 isDimmedCaptured={isDimmedCaptured}
                 isDragOrigin={isDragOrigin}
@@ -334,6 +339,7 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
   const ledgerRef = useRef<HTMLDivElement | null>(null);
   const chatRef = useRef<HTMLDivElement | null>(null);
   const recordedGameOverRef = useRef<boolean>(false);
+  const gameOverRevealTimerRef = useRef<number | null>(null);
   const aiTimerRef = useRef<number | null>(null);
   const aiCheckersQueueRef = useRef<Coord[] | null>(null);
   const wasDraggedRef = useRef<boolean>(false);
@@ -392,10 +398,15 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
       recordedGameOverRef.current = false;
     }
 
-    if (onlineSnapshot.soundCue === 'check') soundEngine.playCheck();
-    else if (onlineSnapshot.soundCue === 'promote') soundEngine.playPromote();
-    else if (onlineSnapshot.soundCue === 'capture') soundEngine.playCapture();
-    else if (onlineSnapshot.soundCue === 'move') soundEngine.playMove();
+    if (onlineSnapshot.soundCue === 'check' && !onlineSnapshot.result) {
+      soundEngine.playCheck();
+    } else if (onlineSnapshot.soundCue === 'promote') {
+      soundEngine.playPromote();
+    } else if (onlineSnapshot.soundCue === 'capture') {
+      soundEngine.playCapture();
+    } else if (onlineSnapshot.soundCue === 'move') {
+      soundEngine.playMove();
+    }
   }, [gameMode, onlineSnapshot]);
 
   // Reset helper (local modes)
@@ -403,6 +414,10 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     if (aiTimerRef.current !== null) {
       window.clearTimeout(aiTimerRef.current);
       aiTimerRef.current = null;
+    }
+    if (gameOverRevealTimerRef.current !== null) {
+      window.clearTimeout(gameOverRevealTimerRef.current);
+      gameOverRevealTimerRef.current = null;
     }
     aiCheckersQueueRef.current = null;
     setLocalChessState(createInitialChessState());
@@ -456,7 +471,16 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
     }
   }, [onlineSnapshot?.chat.length, sideTab]);
 
-  // Handle Game Over stats & sound once
+  useEffect(() => {
+    return () => {
+      if (gameOverRevealTimerRef.current !== null) {
+        window.clearTimeout(gameOverRevealTimerRef.current);
+        gameOverRevealTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Handle Game Over stats, sound, and smooth 520ms board-reveal delay on checkmate/finish
   useEffect(() => {
     if (finalResult && !recordedGameOverRef.current) {
       recordedGameOverRef.current = true;
@@ -464,11 +488,30 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
         gameMode === 'pvp'
           ? finalResult.winner !== 'draw'
           : finalResult.winner === humanColor;
-      soundEngine.playVictory(isWinForHuman);
+      const isCheckmateResult = finalResult.reason.startsWith('Mot!');
+      if (isCheckmateResult) {
+        soundEngine.playCheckmate(isWinForHuman);
+      } else {
+        soundEngine.playVictory(isWinForHuman);
+      }
       onRecordResult(effectiveGameType, finalResult, humanColor, gameMode);
-      setScreenState('GAME_OVER');
-    } else if (!finalResult && screenState === 'GAME_OVER') {
-      setScreenState('PLAYING');
+
+      if (gameOverRevealTimerRef.current !== null) {
+        window.clearTimeout(gameOverRevealTimerRef.current);
+      }
+      const revealMs = isCheckmateResult || effectiveGameType === 'checkers' ? 520 : 120;
+      gameOverRevealTimerRef.current = window.setTimeout(() => {
+        gameOverRevealTimerRef.current = null;
+        setScreenState('GAME_OVER');
+      }, revealMs);
+    } else if (!finalResult) {
+      if (gameOverRevealTimerRef.current !== null) {
+        window.clearTimeout(gameOverRevealTimerRef.current);
+        gameOverRevealTimerRef.current = null;
+      }
+      if (screenState === 'GAME_OVER') {
+        setScreenState('PLAYING');
+      }
     }
   }, [
     effectiveGameType,
@@ -571,13 +614,13 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
       const next = applyChessMove(localChessState, move);
       setLocalChessState(next);
 
-      if (next.inCheck) {
+      if (next.inCheck && !next.result) {
         soundEngine.playCheck();
-      } else if (move.promotion) {
+      } else if (move.promotion && !next.result) {
         soundEngine.playPromote();
-      } else if (move.captured) {
+      } else if (move.captured && !next.result) {
         soundEngine.playCapture();
-      } else {
+      } else if (!next.result) {
         soundEngine.playMove();
       }
     },
@@ -1306,6 +1349,11 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
               · Shoh!
             </span>
           )}
+          {finalResult && (
+            <span className="text-xs font-semibold text-amber-300 whitespace-nowrap">
+              · {finalResult.reason.startsWith('Mot!') ? 'Shoh va Mot!' : finalResult.reason}
+            </span>
+          )}
           {effectiveGameType === 'checkers' &&
             checkersMustCapture &&
             !inputLocked &&
@@ -1375,7 +1423,7 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
           {/* 8x8 Interactive Board */}
           <div
             ref={boardContainerRef}
-            className={`relative aspect-square w-[min(calc(100dvh-210px),calc(100vw-24px),640px)] lg:w-[min(calc(100dvh-195px),calc(100vw-400px),680px)] rounded-xl border-[6px] p-0.5 shadow-[0_24px_60px_rgba(0,0,0,0.65)] ${themeCfg.frame}`}
+            className={`relative aspect-square w-[min(calc(100dvh-210px),calc(100vw-24px),640px)] lg:w-[min(calc(100dvh-195px),calc(100vw-400px),680px)] rounded-xl border-[7px] p-1 shadow-[0_26px_65px_rgba(0,0,0,0.72)] ${themeCfg.frame}`}
           >
             <BoardGrid
               effectiveGameType={effectiveGameType}
@@ -1389,6 +1437,7 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
               validTargetsSet={validTargetsSet}
               hoverCoord={hoverCoord}
               checkedKingPos={checkedKingPos}
+              isCheckmate={Boolean(finalResult?.reason.startsWith('Mot!'))}
               checkersMandatoryOriginKeys={checkersMandatoryOriginKeys}
               capturedChainSet={capturedChainSet}
               activeChainCurrent={checkersState.activeChain?.current ?? null}
@@ -1540,6 +1589,16 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
 
           {/* Action Buttons */}
           <div className="lg:mt-4 lg:border-t lg:border-[#F5EFE6]/10 lg:pt-3">
+            {finalResult && screenState === 'PLAYING' && (
+              <button
+                type="button"
+                onClick={() => setScreenState('GAME_OVER')}
+                className="mb-2 flex w-full items-center justify-center gap-2 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-[#16100C] hover:bg-amber-500 whitespace-nowrap"
+              >
+                <Trophy className="h-3.5 w-3.5" />
+                <span>Natijani ko'rish</span>
+              </button>
+            )}
             {gameMode !== 'online' ? (
               <div className="grid grid-cols-4 gap-2 lg:grid-cols-2">
                 <button
@@ -1698,6 +1757,7 @@ export const GameBoardScreen: React.FC<GameBoardScreenProps> = ({
           result={finalResult}
           movesCount={historyList.length}
           capturesCount={totalCaptures}
+          onInspectBoard={() => setScreenState('PLAYING')}
           onPlayAgain={() => {
             if (gameMode === 'online') {
               onlineClient.voteRematch();
